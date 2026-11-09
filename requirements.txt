@@ -1,0 +1,31 @@
+# Core project dependencies (local venv + nightly GitHub Actions job).
+# Foundation models (TimesFM, Kronos) need a GPU: see requirements-colab.txt.
+
+# Week 1-2: ingestion and storage
+requests>=2.32
+beautifulsoup4>=4.12
+openpyxl>=3.1
+polars>=1.0
+pyarrow>=17
+duckdb>=1.1
+holidays>=0.60
+
+# Week 3-4: modeling and evaluation
+numpy>=2.0
+pandas>=2.2
+scikit-learn>=1.5
+lightgbm>=4.5
+shap>=0.46
+mlflow>=2.16
+statsmodels>=0.14
+
+# Week 6: trader agent (LLM brief)
+anthropic>=0.40
+python-dotenv>=1.0
+
+# Notebooks and charts
+jupyterlab>=4.2
+matplotlib>=3.9
+
+# Tests
+pytest>=8

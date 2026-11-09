@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Data (large; regenerate with the ingest scripts)
+data/raw/**
+data/clean/**
+!data/raw/.gitkeep
+!data/clean/.gitkeep
+
+# Tools
+mlruns/
+.ipynb_checkpoints/
+.env
+
+# Next.js
+web/node_modules/
+web/.next/
+IEX_Price_Forecasting_Project_Plan.pdf

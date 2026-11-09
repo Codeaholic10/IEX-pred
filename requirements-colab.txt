@@ -1,0 +1,10 @@
+# Foundation-model backtests, run once in Google Colab on a GPU (week 5).
+# Not installed in the local venv. Save the forecasts as Parquet and copy them back.
+#
+# Kronos has no pip package: clone its official GitHub repo in Colab and install
+# that repo's own requirements.txt.
+
+polars>=1.0
+pyarrow>=17
+torch
+timesfm

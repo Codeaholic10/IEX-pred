@@ -1,0 +1,9 @@
+[project]
+name = "iex-forecast"
+version = "0.1.0"
+description = "Day-ahead IEX electricity price forecasting with a trader agent"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests", "src"]
