@@ -2,7 +2,7 @@
 
 Forecast all 96 fifteen-minute blocks of tomorrow's IEX Day-Ahead Market (DAM) price,
 turn the forecast into buy/sell/wait signals, and measure the profit with a battery
-backtest. The full plan is in `IEX_Price_Forecasting_Project_Plan.pdf`.
+backtest.
 
 ## Setup (Windows, PowerShell)
 
@@ -10,7 +10,7 @@ backtest. The full plan is in `IEX_Price_Forecasting_Project_Plan.pdf`.
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env   # add your API key later (week 6)
+copy .env.example .env
 ```
 
 TimesFM and Kronos run in Google Colab on a GPU: see `requirements-colab.txt`.
@@ -55,8 +55,17 @@ notebooks/       EDA and results
 
 ## Data notes
 
-- The price cap has changed over time. Monthly maximum prices in the data show
-  Rs 20,000/MWh in April 2022, Rs 12,000 from May 2022 to March 2023, and Rs 10,000
-  from April 2023 on. Confirm the exact switch dates before building the cap-hit feature.
+- The DAM price cap has changed over time (CERC suo motu orders, checked against the data):
+
+  | Cap (Rs/MWh) | Applies to delivery dates | Source |
+  |---|---|---|
+  | 20,000 | up to 2022-04-02 | Default exchange bid range |
+  | 12,000 | 2022-04-03 to 2023-04-03 | CERC order 4/SM/2022 (1 Apr 2022) |
+  | 10,000 | 2023-04-04 onwards | CERC order 04/SM/2023 (31 Mar 2023, effective 4 Apr 2023) |
+
+  The order for the 12,000 cap is dated 1 Apr 2022, but DAM prices hit 20,000 on
+  2022-04-01 and 15,000 on 2022-04-02. No price goes above 12,000 from 2022-04-03 on,
+  so that is the first delivery date the cap is used for. The separate HP-DAM segment
+  (cap 20,000 since April 2023) is a different market and is not in this data.
 - Current history: every day since 2022-04-01, 96 blocks a day, no gaps.
 - The DAM for day D clears on day D-1, so every price feature must lag by at least one day.
