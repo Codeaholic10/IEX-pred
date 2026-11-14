@@ -1,0 +1,269 @@
+"""Download archived weather forecasts from Open-Meteo for big demand centres and
+renewable sites, and resample them onto the 15-minute IEX block grid.
+
+Why forecasts and not observed weather: on the real day we only have a forecast,
+so the model must learn from forecasts too.
+
+Two sources, stored side by side:
+  hist  Historical Forecast API: the first hours of each model run stitched together.
+        Covers the whole price history (from 2022), but its lead time is short
+        (0-6 h), so it is a little more accurate than what a trader has at D-1.
+  d1    Previous Runs API, "previous_day1": the forecast made 24 h before each hour.
+        This is what a trader really has when bidding. Complete from 2024-02-17.
+
+Train on `hist` for long history; evaluate on `d1` to measure the honesty gap.
+
+Layers:
+  data/raw/weather/{source}/{location}/{year}.json   hourly data, UTC, as returned
+  data/clean/weather.parquet                          one row per 15-min block (IST)
+
+Usage:
+  python -m src.ingest.weather                 # everything up to tomorrow
+  python -m src.ingest.weather --start 2025-01-01
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import polars as pl
+import requests
+
+ROOT = Path(__file__).resolve().parents[2]
+RAW_DIR = ROOT / "data" / "raw" / "weather"
+CLEAN_PATH = ROOT / "data" / "clean" / "weather.parquet"
+
+FIRST_DAY = date(2022, 4, 1)  # matches the first IEX 15-min day
+
+# name -> (lat, lon). Demand centres first, then solar and wind sites.
+LOCATIONS: dict[str, tuple[float, float]] = {
+    "delhi": (28.61, 77.21),
+    "mumbai": (19.08, 72.88),
+    "chennai": (13.08, 80.27),
+    "kolkata": (22.57, 88.36),
+    "ahmedabad": (23.02, 72.57),
+    "hyderabad": (17.39, 78.49),
+    "lucknow": (26.85, 80.95),
+    "bengaluru": (12.97, 77.59),
+    "bhadla": (27.54, 71.92),  # Rajasthan solar park
+    "bhuj": (23.25, 69.67),  # Kutch wind and solar
+    "tirunelveli": (8.73, 77.70),  # Tamil Nadu wind belt
+}
+
+# Open-Meteo variable -> short column name
+VARIABLES: dict[str, str] = {
+    "temperature_2m": "temp_c",
+    "relative_humidity_2m": "rh_pct",
+    "precipitation": "precip_mm",
+    "cloud_cover": "cloud_pct",
+    "shortwave_radiation": "ghi_wm2",
+    "wind_speed_10m": "wind10_kmh",
+    "wind_speed_100m": "wind100_kmh",
+}
+# These are totals or means over the hour *before* the timestamp; the rest are
+# values at the timestamp.
+PRECEDING_HOUR_VARS = {"precipitation", "shortwave_radiation"}
+
+SOURCES = {
+    "hist": {
+        "url": "https://historical-forecast-api.open-meteo.com/v1/forecast",
+        "suffix": "",
+        "first_day": FIRST_DAY,
+    },
+    "d1": {
+        "url": "https://previous-runs-api.open-meteo.com/v1/forecast",
+        "suffix": "_previous_day1",
+        "first_day": date(2024, 2, 17),  # first day every variable is filled
+    },
+}
+
+IST_OFFSET = timedelta(hours=5, minutes=30)
+REQUEST_PAUSE_S = 1.5
+MAX_RETRIES = 4
+
+
+# ---------------------------------------------------------------- download
+
+
+def fetch(source: str, lat: float, lon: float, start: date, end: date) -> dict:
+    """Return Open-Meteo's hourly dict (UTC) for start..end, keys renamed to plain variable names."""
+    cfg = SOURCES[source]
+    suffix = cfg["suffix"]
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "hourly": ",".join(v + suffix for v in VARIABLES),
+        "timezone": "GMT",
+    }
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            resp = requests.get(cfg["url"], params=params, timeout=120)
+            resp.raise_for_status()
+            hourly = resp.json()["hourly"]
+            return {k.removesuffix(suffix) if suffix else k: v for k, v in hourly.items()}
+        except (requests.RequestException, KeyError) as exc:
+            if attempt == MAX_RETRIES:
+                raise
+            wait = REQUEST_PAUSE_S * 4**attempt
+            print(f"  request failed ({exc}); retrying in {wait:.0f}s")
+            time.sleep(wait)
+    raise RuntimeError("unreachable")
+
+
+def year_ranges(start: date, end: date) -> list[tuple[int, date, date]]:
+    """UTC request ranges per calendar year. Each starts a day early so that IST
+    midnight (18:30 UTC the day before) is covered."""
+    out = []
+    for year in range(start.year, end.year + 1):
+        a = max(start, date(year, 1, 1)) - timedelta(days=1)
+        b = min(end, date(year, 12, 31))
+        out.append((year, a, b))
+    return out
+
+
+def download(start: date, end: date, sources: list[str] | None = None) -> None:
+    """Save raw yearly files. Past years on disk are skipped; the latest year is re-downloaded."""
+    for source in sources or list(SOURCES):
+        src_start = max(start, SOURCES[source]["first_day"])
+        if src_start > end:
+            continue
+        for name, (lat, lon) in LOCATIONS.items():
+            folder = RAW_DIR / source / name
+            folder.mkdir(parents=True, exist_ok=True)
+            for year, a, b in year_ranges(src_start, end):
+                path = folder / f"{year}.json"
+                if path.exists() and year < end.year:
+                    continue
+                print(f"{source:4s} {name:12s} {a} .. {b}")
+                path.write_text(json.dumps(fetch(source, lat, lon, a, b)), encoding="utf-8")
+                time.sleep(REQUEST_PAUSE_S)
+
+
+# ------------------------------------------------------------------- clean
+
+
+def to_blocks(hourly: dict) -> pl.DataFrame:
+    """Turn one location's hourly UTC dict into 15-min IST rows.
+
+    Values at a timestamp (temperature, wind, ...) are interpolated linearly.
+    Values over the preceding hour (rain, radiation) are spread evenly over the
+    four blocks of that hour.
+    """
+    df = (
+        pl.DataFrame({k: v for k, v in hourly.items() if k == "time" or k in VARIABLES})
+        .with_columns(
+            (pl.col("time").str.strptime(pl.Datetime("us"), "%Y-%m-%dT%H:%M") + IST_OFFSET).alias("ts")
+        )
+        .drop("time")
+        .with_columns(pl.col(v).cast(pl.Float64) for v in VARIABLES)
+        .unique("ts", keep="last")
+        .sort("ts")
+    )
+    grid = pl.DataFrame(
+        {"ts": pl.datetime_range(df["ts"].min() - timedelta(hours=1), df["ts"].max(), "15m", eager=True)}
+    )
+
+    instant = [v for v in VARIABLES if v not in PRECEDING_HOUR_VARS]
+    point = grid.join(df.select("ts", *instant), on="ts", how="left").with_columns(
+        pl.col(v).interpolate() for v in instant
+    )
+    # Shift interval values to the start of the hour they describe, then fill
+    # the next three 15-min blocks with the same value.
+    interval = (
+        df.select(pl.col("ts") - timedelta(hours=1), *PRECEDING_HOUR_VARS)
+        .pipe(lambda d: grid.join(d, on="ts", how="left"))
+        .with_columns(pl.col(v).forward_fill(limit=3) for v in PRECEDING_HOUR_VARS)
+    )
+    # Keep only blocks where both kinds are known: interpolation needs an hour on
+    # each side, and the block at the last timestamp has no "next hour" yet.
+    first, last = df["ts"].min(), df["ts"].max() - timedelta(minutes=15)
+    return (
+        point.join(interval, on="ts")
+        .filter(pl.col("ts").is_between(first, last))
+        .select("ts", *VARIABLES)
+    )
+
+
+def build_clean(start: date = FIRST_DAY, end: date | None = None) -> pl.DataFrame:
+    """Combine all raw files into one wide table: ts + {var}_{location} [+ _d1]."""
+    end = end or _tomorrow_ist()
+    grid = pl.DataFrame(
+        {"ts": pl.datetime_range(datetime.combine(start, datetime.min.time()),
+                                 datetime.combine(end, datetime.min.time()) + timedelta(hours=23, minutes=45),
+                                 "15m", eager=True)}
+    )
+    out = grid
+    for source in SOURCES:
+        tag = "" if source == "hist" else f"_{source}"
+        for name in LOCATIONS:
+            files = sorted((RAW_DIR / source / name).glob("*.json"))
+            if not files:
+                continue
+            parts = [to_blocks(json.loads(f.read_text(encoding="utf-8"))) for f in files]
+            blocks = pl.concat(parts).unique("ts", keep="last")
+            blocks = blocks.rename({v: f"{VARIABLES[v]}_{name}{tag}" for v in VARIABLES})
+            out = out.join(blocks, on="ts", how="left")
+    CLEAN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    out.write_parquet(CLEAN_PATH)
+    return out
+
+
+# ------------------------------------------------------------------ checks
+
+
+def validate(df: pl.DataFrame) -> list[str]:
+    """Report gaps per source. Missing d1 values before its first day are expected."""
+    problems = []
+    if df["ts"].is_duplicated().any():
+        problems.append("duplicate timestamps")
+    for source, cfg in SOURCES.items():
+        tag = "" if source == "hist" else f"_{source}"
+        cols = [c for c in df.columns if c != "ts" and (c.endswith(tag) if tag else not c.endswith("_d1"))]
+        if not cols:
+            problems.append(f"{source}: no columns")
+            continue
+        window = df.filter(pl.col("ts") >= datetime.combine(cfg["first_day"], datetime.min.time()))
+        nulls = window.select(pl.sum_horizontal(pl.col(cols).is_null()).alias("n")).filter(pl.col("n") > 0)
+        if nulls.height:
+            bad = window.filter(pl.sum_horizontal(pl.col(cols).is_null()) > 0)["ts"]
+            problems.append(
+                f"{source}: {bad.len()} blocks with missing values ({bad.min()} .. {bad.max()})"
+            )
+    return problems
+
+
+def _tomorrow_ist() -> date:
+    return (datetime.utcnow() + IST_OFFSET).date() + timedelta(days=1)
+
+
+# --------------------------------------------------------------------- cli
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--start", type=date.fromisoformat, default=FIRST_DAY)
+    parser.add_argument("--end", type=date.fromisoformat, default=None, help="default: tomorrow, IST")
+    parser.add_argument("--source", choices=list(SOURCES), action="append", help="default: all")
+    args = parser.parse_args()
+
+    end = args.end or _tomorrow_ist()
+    download(max(args.start, FIRST_DAY), end, args.source)
+    df = build_clean(FIRST_DAY, end)
+    print(f"weather table: {df.height:,} blocks x {df.width - 1} columns -> {CLEAN_PATH}")
+    problems = validate(df)
+    if problems:
+        print("Data problems:")
+        for p in problems:
+            print(f"  - {p}")
+    else:
+        print("Validation passed.")
+
+
+if __name__ == "__main__":
+    main()
