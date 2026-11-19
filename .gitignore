@@ -9,6 +9,7 @@ data/raw/**
 data/clean/**
 !data/raw/.gitkeep
 !data/clean/.gitkeep
+data/backtests/preds/
 
 # Tools
 mlruns/
