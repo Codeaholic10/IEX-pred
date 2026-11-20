@@ -66,6 +66,39 @@ Calendar columns (`src/features/calendar.py`): `hour`, `weekday` (0 = Mon),
 Chhath), `holiday_name`, `days_to_holiday`, `days_since_holiday` (capped at 7),
 `is_diwali_window` (2 days before to 4 days after Diwali), `price_cap_rs_mwh`.
 
+## Features and backtest
+
+```powershell
+python -m src.backtest.rolling                 # score all baselines on the validation year
+```
+
+`src/features/build.py` turns the dataset into model features for each block of
+delivery day D. Bids for D close at 12:00 on D-1, so **every price, bid and volume
+feature comes from day D-1 or earlier**: same-block price 1, 2, 3, 7 and 14 days back,
+7- and 28-day averages, D-1's daily mean, max, min and cap share, and D-1's bids.
+Weather (a forecast) and calendar are allowed to use day D. `tests/test_leakage.py`
+scrambles day D's market data and checks that day D's features do not change.
+
+The rolling backtest (`src/backtest/rolling.py`) refits once a month on data before
+that month only, then forecasts every block in it. Models train on short-range
+weather (`hist`) and are scored with day-ahead weather (`_d1`).
+
+| Period | Dates | Use |
+|---|---|---|
+| `val` | 2024-12-01 to 2025-11-30 | Model choice and tuning |
+| `test` | 2025-12-01 to 2026-11-30 | Locked until the final run (`--allow-test`) |
+
+Baselines on `val` (Rs/MWh; the average price was 3,991):
+
+| Model | What it predicts | MAE | RMSE | Peak MAE (18-24h) | sMAPE | P10-P90 coverage |
+|---|---|---|---|---|---|---|
+| `day_before` | same block yesterday | 657 | 1,329 | 1,114 | 20.0% | 77% |
+| `mean_7d` | same block, 7-day average | 758 | 1,281 | 1,270 | 20.7% | 75% |
+| `last_week` | same block, same weekday last week | 899 | 1,640 | 1,313 | 25.9% | 74% |
+
+Results go to `data/backtests/leaderboard.csv`; per-block predictions to
+`data/backtests/preds/` (git-ignored).
+
 ## Tests
 
 ```powershell
@@ -77,9 +110,9 @@ python -m pytest -q
 ```
 data/            raw/ and clean/ Parquet (git-ignored)
 src/ingest/      iex.py, weather.py (done), news.py
-src/features/    calendar.py, dataset.py (done), build.py
-src/models/      naive.py, lgbm.py, timesfm_run.py, kronos_run.py
-src/backtest/    rolling.py, battery.py
+src/features/    calendar.py, dataset.py, build.py (done)
+src/models/      base.py, naive.py (done), lgbm.py, timesfm_run.py, kronos_run.py
+src/backtest/    rolling.py, metrics.py (done), battery.py
 src/agent/       rules.py, tools.py, brief.py
 src/export/      to_json.py (writes the website's JSON files)
 web/             Next.js site
