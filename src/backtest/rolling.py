@@ -12,8 +12,8 @@ Periods:
   test  2025-12-01 .. 2026-11-30   locked until the final run (Week 6)
 
 Usage:
-  python -m src.backtest.rolling                         # all baselines on val
-  python -m src.backtest.rolling --models day_before
+  python -m src.backtest.rolling                         # all models on val
+  python -m src.backtest.rolling --models day_before,lgbm
   python -m src.backtest.rolling --period test --allow-test
 """
 
@@ -30,7 +30,9 @@ from src.backtest.metrics import score
 from src.features.build import TARGET, build_features
 from src.features.dataset import DATASET_PATH
 from src.ingest.iex import month_ranges
+from src.backtest.tracking import log_run
 from src.models.base import PRED_COLS, Forecaster
+from src.models.lgbm import tuned_lgbm
 from src.models.naive import baselines
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -96,7 +98,7 @@ def main() -> None:
     test_feats = build_features(dataset, wx="d1")
     start, end = PERIODS[args.period]
 
-    models = baselines()
+    models: list[Forecaster] = [*baselines(), tuned_lgbm()]
     if args.models != "all":
         wanted = set(args.models.split(","))
         models = [m for m in models if m.name in wanted]
@@ -107,8 +109,11 @@ def main() -> None:
         t0 = time.time()
         preds = run(model, train_feats, test_feats, start, end)
         preds.write_parquet(OUT_DIR / "preds" / f"{model.name}_{args.period}.parquet")
-        results.append({"model": model.name, "period": args.period, **score(preds),
+        s = score(preds)
+        results.append({"model": model.name, "period": args.period, **s,
                         "seconds": round(time.time() - t0, 1)})
+        log_run("backtests", f"{model.name} {args.period}", {"model": model.name, "period": args.period}, s)
+        print(f"{model.name}: MAE {s['mae']:.0f} ({time.time() - t0:.0f}s)", flush=True)
 
     board = update_leaderboard(results)
     with pl.Config(tbl_rows=50, tbl_cols=20, float_precision=3, tbl_width_chars=200):

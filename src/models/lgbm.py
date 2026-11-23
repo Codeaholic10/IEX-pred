@@ -3,7 +3,7 @@
 Each model is trained with the pinball (quantile) loss for its quantile, so P50
 aims at the median price and P10/P90 bracket it.
 
-Two choices that matter for IEX prices:
+Two options tried during tuning (see TUNED at the bottom for what won):
   - target="cap_share" trains on price / price cap (0..1) instead of Rs/MWh. The cap
     changed from 12,000 to 10,000 in April 2023, so this puts old and new data on
     the same scale; predictions are multiplied back by the cap of the forecast day.
@@ -95,3 +95,17 @@ class LGBMQuantile:
         contrib = self.models[quantile].predict(to_matrix(rows, self.features), pred_contrib=True)
         return pl.DataFrame(contrib[:, :-1], schema=self.features)
 
+# Best settings from `python -m src.models.tune` on the validation year
+# (results in data/backtests/tuning.csv). P50 MAE 493 vs 496 for the defaults:
+# all 13 candidates landed within 493-518, so the features matter far more than
+# these knobs. Neither the cap-share target nor recency weighting helped.
+TUNED: dict = {
+    "target": "raw",
+    "half_life_days": None,
+    "n_estimators": 600,
+    "params": {"min_data_in_leaf": 300},
+}
+
+
+def tuned_lgbm() -> LGBMQuantile:
+    return LGBMQuantile(name="lgbm", **TUNED)
