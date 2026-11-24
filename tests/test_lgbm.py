@@ -55,3 +55,37 @@ def test_shap_contributions_add_up_to_the_prediction(feats):
     raw = model.models[0.5].predict(to_matrix(rows, model.features))
     assert np.allclose(contrib.sum(axis=1), raw)
     assert model.contributions(rows).columns == model.features
+
+
+def test_calibration_measures_how_far_prices_land_outside_the_band(feats, monkeypatch):
+    model = _small(calibrate_days=5)
+    model.features = ["hour"]
+    # Pretend the held-out P10 sits 50 above every price and P90 sits 30 below it.
+    monkeypatch.setattr(model, "_train", lambda df, qs: {})
+    monkeypatch.setattr(model, "_raw", lambda models, rows: {0.1: rows["y"].to_numpy() + 50,
+                                                             0.9: rows["y"].to_numpy() - 30})
+    adj = model._calibrate(feats.filter(pl.col("delivery_date") < date(2024, 4, 10)))
+    assert adj.height == 24
+    assert np.allclose(adj["lo_shift"].to_numpy(), 50)  # widen P10 down by 50
+    assert np.allclose(adj["hi_shift"].to_numpy(), 30)  # widen P90 up by 30
+
+
+def test_band_shift_is_applied_per_hour(feats):
+    train = feats.filter(pl.col("delivery_date") < date(2024, 4, 10))
+    rows = feats.filter(pl.col("delivery_date") >= date(2024, 4, 10))
+    model = _small()
+    model.fit(train)
+    before = model.predict(rows)
+    model.band_adjust = pl.DataFrame({"hour": list(range(24)), "lo_shift": [100.0] * 24, "hi_shift": [200.0] * 24},
+                                     schema_overrides={"hour": pl.Int8})
+    after = model.predict(rows)
+    cap = rows["price_cap_rs_mwh"]
+    assert np.allclose(after["p10"].to_numpy(), (before["p10"] - 100).clip(0, None).to_numpy())
+    assert np.allclose(after["p90"].to_numpy(), np.minimum(before["p90"].to_numpy() + 200, cap.to_numpy()))
+    assert after["p50"].equals(before["p50"])
+
+
+def test_calibration_is_skipped_without_enough_history(feats):
+    model = _small(calibrate_days=60)
+    model.fit(feats.filter(pl.col("delivery_date") < date(2024, 4, 10)))
+    assert model.band_adjust is None
