@@ -69,7 +69,8 @@ Chhath), `holiday_name`, `days_to_holiday`, `days_since_holiday` (capped at 7),
 ## Features and backtest
 
 ```powershell
-python -m src.backtest.rolling                 # score all baselines on the validation year
+python -m src.backtest.rolling                 # score all models on the validation year
+python -m src.models.tune                      # LightGBM tuning search (about 25 min)
 ```
 
 `src/features/build.py` turns the dataset into model features for each block of
@@ -88,16 +89,39 @@ weather (`hist`) and are scored with day-ahead weather (`_d1`).
 | `val` | 2024-12-01 to 2025-11-30 | Model choice and tuning |
 | `test` | 2025-12-01 to 2026-11-30 | Locked until the final run (`--allow-test`) |
 
-Baselines on `val` (Rs/MWh; the average price was 3,991):
+### Leaderboard (`val`, Rs/MWh; the average price was 3,991)
 
-| Model | What it predicts | MAE | RMSE | Peak MAE (18-24h) | sMAPE | P10-P90 coverage |
-|---|---|---|---|---|---|---|
-| `day_before` | same block yesterday | 657 | 1,329 | 1,114 | 20.0% | 77% |
-| `mean_7d` | same block, 7-day average | 758 | 1,281 | 1,270 | 20.7% | 75% |
-| `last_week` | same block, same weekday last week | 899 | 1,640 | 1,313 | 25.9% | 74% |
+| Model | What it predicts | MAE | RMSE | Peak MAE (18-24h) | sMAPE | Pinball | P10-P90 coverage |
+|---|---|---|---|---|---|---|---|
+| **`lgbm`** | **LightGBM quantile models** | **493** | **924** | **714** | **15.6%** | **165** | 78% |
+| `day_before` | same block yesterday | 657 | 1,329 | 1,114 | 20.0% | 246 | 77% |
+| `mean_7d` | same block, 7-day average | 758 | 1,281 | 1,270 | 20.7% | 268 | 75% |
+| `last_week` | same block, same weekday last week | 899 | 1,640 | 1,313 | 25.9% | 334 | 74% |
+
+LightGBM cuts the average error by 25% and the evening-peak error by 36% against
+"tomorrow = today". Details and charts: `notebooks/02_lgbm.ipynb`.
+
+### LightGBM (`src/models/lgbm.py`)
+
+- Three models trained with the pinball loss, one each for P10, P50 and P90.
+- Tuned on `val` only (`src/models/tune.py`, results in `data/backtests/tuning.csv`).
+  All 13 settings landed within MAE 493-518; the winner uses `min_data_in_leaf=300`.
+  Training on price / cap or weighting recent days did not help.
+- **Calibrated band.** Raw quantile models put only 59% of prices inside P10-P90.
+  Each month the band is widened by conformal calibration: P10/P90 are refit without
+  the last 365 training days, and the per-hour shift that would have put 10% of those
+  days' prices on each side is added. Coverage: 78%. Most remaining misses are
+  midday prices jumping above P90.
+- **What drives it (SHAP):** past prices 66% of impact, calendar 16%, yesterday's
+  bids 12%, weather 7%.
 
 Results go to `data/backtests/leaderboard.csv`; per-block predictions to
-`data/backtests/preds/` (git-ignored).
+`data/backtests/preds/` (git-ignored). Every tuning and backtest run is also
+logged to MLflow:
+
+```powershell
+mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db
+```
 
 ## Tests
 
@@ -111,8 +135,8 @@ python -m pytest -q
 data/            raw/ and clean/ Parquet (git-ignored)
 src/ingest/      iex.py, weather.py (done), news.py
 src/features/    calendar.py, dataset.py, build.py (done)
-src/models/      base.py, naive.py (done), lgbm.py, timesfm_run.py, kronos_run.py
-src/backtest/    rolling.py, metrics.py (done), battery.py
+src/models/      base.py, naive.py, lgbm.py, tune.py (done), timesfm_run.py, kronos_run.py
+src/backtest/    rolling.py, metrics.py, tracking.py (done), battery.py
 src/agent/       rules.py, tools.py, brief.py
 src/export/      to_json.py (writes the website's JSON files)
 web/             Next.js site
