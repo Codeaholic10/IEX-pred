@@ -13,6 +13,8 @@ data/backtests/preds/
 
 # Tools
 mlruns/
+.cache/
+external/
 .ipynb_checkpoints/
 .env
 

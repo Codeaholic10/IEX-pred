@@ -1,0 +1,15 @@
+# Foundation-model backtests (week 5), run locally on an NVIDIA GPU (4 GB is enough).
+# Install into the same venv after requirements.txt; the README's "GPU setup"
+# keeps pip's downloads and temp files on the project drive:
+#
+#   pip install torch --index-url https://download.pytorch.org/whl/cu132
+#   pip install -r requirements-gpu.txt
+#
+# Kronos has no pip package: clone https://github.com/shiyu-coder/Kronos into
+# external/Kronos (git-ignored). Its own dependencies are listed here.
+
+timesfm==3.0.2          # provides both timesfm (TimesFM 2.5) and timesfm3 (TimesFM 3.0)
+einops>=0.8             # Kronos
+huggingface_hub>=0.33
+safetensors>=0.6
+tqdm>=4.66

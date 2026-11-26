@@ -1,5 +1,5 @@
 # Core project dependencies (local venv + nightly GitHub Actions job).
-# Foundation models (TimesFM, Kronos) need a GPU: see requirements-colab.txt.
+# Foundation models (TimesFM, Kronos) need a GPU: see requirements-gpu.txt.
 
 # Week 1-2: ingestion and storage
 requests>=2.32
