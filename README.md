@@ -157,7 +157,7 @@ notebooks/       EDA and results
   2022-04-01 and 15,000 on 2022-04-02. No price goes above 12,000 from 2022-04-03 on,
   so that is the first delivery date the cap is used for. The separate HP-DAM segment
   (cap 20,000 since April 2023) is a different market and is not in this data.
-- Current history: every day since 2022-04-01, 96 blocks a day, no gaps.
+- Current history: 163,392 blocks over 1,702 days (2022-04-01 to 2026-11-27), no gaps.
 - Key patterns (see `notebooks/01_eda.ipynb`): cheapest block about 13:00 and
   dearest about 19:00; 18% of blocks clear at the cap; Sundays about 18% cheaper.
 - The DAM for day D clears on day D-1, so every price feature must lag by at least one day.
