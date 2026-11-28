@@ -88,3 +88,37 @@ def test_missing_day_is_rejected():
     df = _synthetic_dataset().filter(pl.col("delivery_date") != START + timedelta(days=10))
     with pytest.raises(ValueError, match="missing days"):
         build_features(df)
+
+
+def _synthetic_news(seed: int = 0) -> pl.DataFrame:
+    rng = np.random.default_rng(seed)
+    days = [START - timedelta(days=100) + timedelta(days=i) for i in range(100 + N_DAYS)]
+    data = {"news_date": days}
+    for topic in ("shortage", "heat"):
+        data[f"{topic}_share"] = rng.uniform(0, 5, len(days))
+        data[f"{topic}_count"] = rng.integers(0, 50, len(days)).astype(float)
+    return pl.DataFrame(data)
+
+
+def _scramble_news_from(news: pl.DataFrame, day: date) -> pl.DataFrame:
+    rng = np.random.default_rng(3)
+    later = pl.col("news_date") >= day
+    return news.with_columns(
+        pl.when(later).then(pl.Series(rng.uniform(0, 50, news.height))).otherwise(pl.col(c)).alias(c)
+        for c in news.columns if c != "news_date"
+    )
+
+
+def test_day_d_features_use_news_only_up_to_utc_day_d_minus_2():
+    df, news = _synthetic_dataset(), _synthetic_news()
+    day = START + timedelta(days=35)
+    base = build_features(df, news=news).filter(pl.col("delivery_date") == day)
+    news_cols = [c for c in base.columns if c.startswith("news_")]
+    assert news_cols and base.select(news_cols).null_count().sum_horizontal().item() == 0
+
+    # News from UTC day D-1 onward is not available when bids for D close: no effect.
+    late = build_features(df, news=_scramble_news_from(news, day - timedelta(days=1))).filter(pl.col("delivery_date") == day)
+    assert all(base[c].equals(late[c]) for c in news_cols)
+    # News from UTC day D-2 is available, and is used.
+    early = build_features(df, news=_scramble_news_from(news, day - timedelta(days=2))).filter(pl.col("delivery_date") == day)
+    assert not all(base[c].equals(early[c]) for c in news_cols)

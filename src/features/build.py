@@ -125,11 +125,34 @@ def _weather(df: pl.DataFrame, wx: str) -> pl.DataFrame:
     ).drop("ts")
 
 
-def build_features(df: pl.DataFrame, wx: Literal["hist", "d1"] = "hist") -> pl.DataFrame:
+NEWS_LAG_DAYS = 2  # GDELT days are UTC; UTC day D-1 is unfinished when bids close at 12:00 IST on D-1
+
+
+def _news(news: pl.DataFrame) -> pl.DataFrame:
+    """Per delivery day D: topic shares from UTC day D-2, their 7-day mean, and a spike ratio.
+
+    `news` has one row per calendar day, null on GDELT outage days; the rolling
+    means skip those as long as most of the window has data.
+    """
+    topics = [c.removesuffix("_share") for c in news.columns if c.endswith("_share")]
+    n = news.sort("news_date")
+    week = lambda t: pl.col(f"{t}_share").rolling_mean(7, min_samples=4)  # noqa: E731
+    quarter = lambda t: pl.col(f"{t}_share").rolling_mean(90, min_samples=45)  # noqa: E731
+    feats = n.select(
+        "news_date",
+        *[pl.col(f"{t}_share").alias(f"news_{t}") for t in topics],
+        *[week(t).alias(f"news_{t}_7d") for t in topics],
+        *[(week(t) / (quarter(t) + 0.1)).alias(f"news_{t}_spike") for t in topics],
+    )
+    return feats.with_columns((pl.col("news_date") + timedelta(days=NEWS_LAG_DAYS)).alias("delivery_date")).drop("news_date")
+
+
+def build_features(df: pl.DataFrame, wx: Literal["hist", "d1"] = "hist", news: pl.DataFrame | None = None) -> pl.DataFrame:
     """One row per (delivery_date, block): target `y`, features, and `ts`.
 
     Rows whose lags are not yet available (the first 28 days) are dropped.
     With wx="d1", days before the day-ahead weather archive begins have null weather.
+    With `news` (data/clean/news.parquet), adds news_* features from UTC day D-2 and earlier.
     """
     _check_contiguous(df)
     start = df["delivery_date"].min()
@@ -147,6 +170,8 @@ def build_features(df: pl.DataFrame, wx: Literal["hist", "d1"] = "hist") -> pl.D
         .filter(pl.col("price_mean28d").is_not_null())
         .sort("ts")
     )
+    if news is not None:
+        out = out.join(_news(news), on="delivery_date", how="left")
     return out
 
 
