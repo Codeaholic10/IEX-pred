@@ -19,8 +19,9 @@ shap>=0.46
 mlflow>=2.16
 statsmodels>=0.14
 
-# Week 6: trader agent (LLM brief)
-anthropic>=0.40
+# Week 6: trader agent. The daily brief is written from a template and needs
+# no API key; an LLM writer is optional (see src/agent/brief.py) and would add
+# anthropic>=0.40 plus a key in .env.
 python-dotenv>=1.0
 
 # Notebooks and charts
