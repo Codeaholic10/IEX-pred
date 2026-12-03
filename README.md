@@ -110,7 +110,7 @@ weather (`hist`) and are scored with day-ahead weather (`_d1`).
 | Period | Dates | Use |
 |---|---|---|
 | `val` | 2024-12-01 to 2025-11-30 | Model choice and tuning |
-| `test` | 2025-12-01 to 2026-11-30 | Locked until the final run (`--allow-test`) |
+| `test` | 2025-12-01 to 2026-11-30 | Scored once, in the final run (`--allow-test`); results frozen |
 
 ### Leaderboard (`val`, Rs/MWh; the average price was 3,991)
 
@@ -206,6 +206,107 @@ logged to MLflow:
 mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db
 ```
 
+## Trader agent
+
+```powershell
+python -m src.agent.rules                       # signal threshold grid on val
+python -m src.backtest.battery                  # battery backtest on val
+python -m src.agent.brief --date 2025-06-12     # the brief for one day (under a minute)
+```
+
+The agent sits after the models and never feeds back into them. It decides with
+fixed rules and uses words only to explain them, so the backtest measures the
+forecast, not the wording.
+
+**Signals** (`src/agent/rules.py`). For each hour of day D, LightGBM's forecast is
+compared with yesterday's price for that hour, the latest one known when bids close:
+
+- **rise / fall** when P50 is more than 10% above / below yesterday's price *and*
+  the whole P10-P90 band lies on that side of it (high confidence);
+- **wait** ("no strong signal") otherwise.
+
+The 10% was tuned on `val` (`data/backtests/signals.csv`). The band rule already
+does most of the filtering: with no threshold at all the signals are right 84% of
+the time and earn the most in total; 10% keeps 96% of that total with fewer, surer
+signals. On `val` that is 3.8 signals a day, 89% of them right, with an average
+move of Rs 1,488/MWh in the signalled direction. Over all hours, P50 gets the
+direction of the change from yesterday right 66% of the time.
+
+**Battery backtest** (`src/backtest/battery.py`). A 1 MWh battery, 0.5 MW in and
+out, 90% round-trip efficiency, at most one cycle a day, empty at the start of each
+day. From each strategy's price curve for tomorrow it plans the best cycle (2 hours
+charging, then 2 hours discharging), trades only if that curve says the cycle pays
+after losses, and is settled at the prices that actually cleared.
+Results: `data/backtests/battery.csv`.
+
+| Strategy | Plans tomorrow with | `val` Rs/day | `val` share of perfect | `test` Rs/day | `test` share of perfect |
+|---|---|---|---|---|---|
+| `perfect` | the actual prices (the ceiling) | 6,120 | 100% | 6,518 | 100% |
+| **`lgbm`** | **LightGBM's P50** | **6,006** | **98.1%** | **6,428** | **98.6%** |
+| `day_before` | yesterday's prices | 5,940 | 97.1% | 6,399 | 98.2% |
+| `timesfm3_ctx90` | TimesFM 3.0's P50 | 5,954 | 97.3% | 6,383 | 97.9% |
+| `fixed` | nothing: charge 13-15h, discharge 19-21h | 4,311 | 70.4% | 5,185 | 79.5% |
+
+- Any plan made from a price curve earns 97-99% of the most possible. Cheap solar
+  middays and dear evenings repeat so reliably that even yesterday's curve picks
+  nearly the right hours. A fixed schedule loses 20-30%, because the cheapest and
+  dearest hours move with the seasons.
+- LightGBM beats yesterday's curve in both years: Rs 24,060 more per MWh of battery
+  on `val` and Rs 10,408 more on `test`, closing 37% and 24% of the gap to perfect
+  foresight. TimesFM's plans were about as good as yesterday's prices (slightly
+  better on `val`, slightly worse on `test`).
+
+**Daily brief** (`src/agent/brief.py`). Four lines written from four tools in
+`src/agent/tools.py`: `get_forecast`, `get_signal`, `get_weather_outlook` and
+`get_top_features` (LightGBM SHAP values for the hours that matter). It explains
+the signals and never changes them. For 12 Jun 2025:
+
+```
+Thu 12 Jun 2025: prices forecast to average Rs 5,075/MWh, -5% on yesterday (lowest Rs 1,680 at 10:00, highest Rs 9,982 at 23:00).
+Signals, high confidence: fall 11:00-13:00 (about -13%). No strong signal in the other hours.
+Battery: charge 10:00-12:00 (about Rs 1,699), discharge 22:00-00:00 (about Rs 9,978); forecast gain Rs 7,281 on the 1 MWh cycle.
+Drivers (signalled hours, against an average block): yesterday's price for the block (-Rs 1,613), the block's average over the past week (-Rs 409). Weather: top temperature 41 C (+0.8 C on last week), sunshine -13% on last week.
+```
+
+The brief uses fixed sentences (`BRIEF_WRITER=template`, the default), so it needs
+no API key or model and runs anywhere, including the daily GitHub Actions job.
+A local model or an LLM API can be added as another writer later; `TOOLS` in
+`tools.py` already describes each tool and its parameters for tool calling.
+
+## Final test year (frozen)
+
+Dec 2025 to Nov 2026, scored once (`--allow-test`) after every choice had been
+fixed on `val`: features, tuning, the signal threshold and the battery rules. The
+average price was 4,908 Rs/MWh (3,991 on `val`) and 26% of blocks cleared at the
+cap (12% on `val`): a dearer, more volatile year than the one used for tuning.
+Results: `data/backtests/leaderboard.csv`, `signals.csv` and `battery.csv`.
+
+```powershell
+python -m src.backtest.rolling --period test --allow-test
+python -m src.models.timesfm_run --model timesfm3 --context-days 90 --name timesfm3_ctx90 --period test --allow-test
+python -m src.agent.rules --period test --allow-test
+python -m src.backtest.battery --period test --allow-test
+```
+
+| Model | MAE | RMSE | Peak MAE (18-24h) | Cap-block MAE | sMAPE | Pinball | P10-P90 coverage |
+|---|---|---|---|---|---|---|---|
+| **`lgbm`** | **514** | **1,079** | **532** | **465** | **14.0%** | **175** | 80% |
+| `timesfm3_ctx90` | 602 | 1,217 | 684 | 521 | 16.1% | 201 | 76% |
+| `day_before` | 639 | 1,377 | 793 | 550 | 17.8% | 257 | 76% |
+| `mean_7d` | 945 | 1,618 | 1,072 | 1,133 | 22.6% | 337 | 75% |
+| `last_week` | 1,244 | 2,264 | 1,273 | 1,445 | 29.8% | 443 | 74% |
+
+- **LightGBM holds up on unseen data:** 20% below "tomorrow = today" on average
+  (25% on `val`) and 33% below on the evening peak (36% on `val`). The calibrated
+  P10-P90 band covers 80% of prices, on target.
+- **TimesFM 3.0** (zero-shot) again lands in between: 6% better than "tomorrow =
+  today", 17% behind LightGBM.
+- **Signals:** 3.3 a day, 93% of them right, with an average move of Rs 1,454/MWh
+  in the signalled direction. Over all hours P50 gets the direction of the change
+  from yesterday right 68% of the time.
+- **Battery:** trading on LightGBM earns 98.6% of the perfect-foresight profit,
+  Rs 10,408 a year per MWh of battery more than trading on yesterday's prices.
+
 ## Tests
 
 ```powershell
@@ -219,9 +320,9 @@ data/            raw/ and clean/ Parquet (git-ignored)
 src/ingest/      iex.py, weather.py, news.py (done)
 src/features/    calendar.py, dataset.py, build.py (done)
 src/models/      base.py, naive.py, lgbm.py, tune.py, foundation.py, timesfm_run.py, kronos_run.py (done)
-src/backtest/    rolling.py, metrics.py, tracking.py, ablation.py (done), battery.py
+src/backtest/    rolling.py, metrics.py, tracking.py, ablation.py, battery.py (done)
 src/local_cache.py  sends model weights, pip downloads and temp files to .cache/
-src/agent/       rules.py, tools.py, brief.py
+src/agent/       rules.py, tools.py, brief.py (done)
 src/export/      to_json.py (writes the website's JSON files)
 web/             Next.js site
 notebooks/       EDA and results
@@ -243,7 +344,7 @@ external/        Kronos code (git-ignored)
   2022-04-01 and 15,000 on 2022-04-02. No price goes above 12,000 from 2022-04-03 on,
   so that is the first delivery date the cap is used for. The separate HP-DAM segment
   (cap 20,000 since April 2023) is a different market and is not in this data.
-- Current history: 163,392 blocks over 1,702 days (2022-04-01 to 2026-11-27), no gaps.
+- Current history: 163,680 blocks over 1,705 days (2022-04-01 to 2026-11-30), no gaps.
 - Key patterns (see `notebooks/01_eda.ipynb`): cheapest block about 13:00 and
   dearest about 19:00; 18% of blocks clear at the cap; Sundays about 18% cheaper.
 - The DAM for day D clears on day D-1, so every price feature must lag by at least one day.
