@@ -9,7 +9,7 @@ scored with day-ahead forecasts (`d1`), the ones a trader actually has.
 
 Periods:
   val   2024-12-01 .. 2025-11-30   use freely for model choice and tuning
-  test  2025-12-01 .. 2026-11-30   locked until the final run (Week 6)
+  test  2025-12-01 .. 2026-11-30   scored once, in the final run (Week 6); results frozen
 
 Usage:
   python -m src.backtest.rolling                         # all models on val
