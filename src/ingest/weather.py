@@ -13,6 +13,10 @@ Two sources, stored side by side:
 
 Train on `hist` for long history; evaluate on `d1` to measure the honesty gap.
 
+For the live forecast of tomorrow (src/live/daily.py), `live_forecast` takes
+Open-Meteo's latest run instead: in the morning the Previous Runs API does not
+yet have the 24-hour-old forecast for tomorrow's later hours.
+
 Layers:
   data/raw/weather/{source}/{location}/{year}.json   hourly data, UTC, as returned
   data/clean/weather.parquet                          one row per 15-min block (IST)
@@ -81,6 +85,8 @@ SOURCES = {
     },
 }
 
+LIVE_URL = "https://api.open-meteo.com/v1/forecast"
+
 IST_OFFSET = timedelta(hours=5, minutes=30)
 REQUEST_PAUSE_S = 1.5
 MAX_RETRIES = 4
@@ -89,10 +95,8 @@ MAX_RETRIES = 4
 # ---------------------------------------------------------------- download
 
 
-def fetch(source: str, lat: float, lon: float, start: date, end: date) -> dict:
-    """Return Open-Meteo's hourly dict (UTC) for start..end, keys renamed to plain variable names."""
-    cfg = SOURCES[source]
-    suffix = cfg["suffix"]
+def _get_hourly(url: str, lat: float, lon: float, start: date, end: date, suffix: str = "") -> dict:
+    """Open-Meteo's hourly dict (UTC) for start..end, keys renamed to plain variable names."""
     params = {
         "latitude": lat,
         "longitude": lon,
@@ -103,7 +107,7 @@ def fetch(source: str, lat: float, lon: float, start: date, end: date) -> dict:
     }
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            resp = requests.get(cfg["url"], params=params, timeout=120)
+            resp = requests.get(url, params=params, timeout=120)
             resp.raise_for_status()
             hourly = resp.json()["hourly"]
             return {k.removesuffix(suffix) if suffix else k: v for k, v in hourly.items()}
@@ -114,6 +118,28 @@ def fetch(source: str, lat: float, lon: float, start: date, end: date) -> dict:
             print(f"  request failed ({exc}); retrying in {wait:.0f}s")
             time.sleep(wait)
     raise RuntimeError("unreachable")
+
+
+def fetch(source: str, lat: float, lon: float, start: date, end: date) -> dict:
+    """Return Open-Meteo's hourly dict (UTC) for start..end, keys renamed to plain variable names."""
+    cfg = SOURCES[source]
+    return _get_hourly(cfg["url"], lat, lon, start, end, cfg["suffix"])
+
+
+def merge_hourly(old: dict, new: dict) -> dict:
+    """Combine two hourly dicts by time; where both have an hour, `new` wins."""
+    keys = list(old)
+    out = {k: list(old[k]) for k in keys}
+    index = {t: i for i, t in enumerate(out["time"])}
+    for j, t in enumerate(new["time"]):
+        if t not in index:
+            index[t] = len(out["time"])
+            for k in keys:
+                out[k].append(None)
+        for k in keys:
+            out[k][index[t]] = new[k][j] if k in new else None
+    order = sorted(range(len(out["time"])), key=lambda i: out["time"][i])
+    return {k: [out[k][i] for i in order] for k in keys}
 
 
 def year_ranges(start: date, end: date) -> list[tuple[int, date, date]]:
@@ -127,8 +153,13 @@ def year_ranges(start: date, end: date) -> list[tuple[int, date, date]]:
     return out
 
 
-def download(start: date, end: date, sources: list[str] | None = None) -> None:
-    """Save raw yearly files. Past years on disk are skipped; the latest year is re-downloaded."""
+def download(start: date, end: date, sources: list[str] | None = None, recent_days: int | None = None) -> None:
+    """Save raw yearly files. Past years on disk are skipped; the latest year is re-downloaded.
+
+    With `recent_days`, a latest-year file already on disk is topped up instead:
+    only its last `recent_days` days onward are fetched and merged in. The daily
+    job uses this to stay well inside Open-Meteo's rate limits.
+    """
     for source in sources or list(SOURCES):
         src_start = max(start, SOURCES[source]["first_day"])
         if src_start > end:
@@ -140,9 +171,32 @@ def download(start: date, end: date, sources: list[str] | None = None) -> None:
                 path = folder / f"{year}.json"
                 if path.exists() and year < end.year:
                     continue
+                old = json.loads(path.read_text(encoding="utf-8")) if path.exists() and recent_days else None
+                if old and old["time"]:
+                    last = date.fromisoformat(old["time"][-1][:10])
+                    a = max(a, min(last, b) - timedelta(days=recent_days))
                 print(f"{source:4s} {name:12s} {a} .. {b}")
-                path.write_text(json.dumps(fetch(source, lat, lon, a, b)), encoding="utf-8")
+                new = fetch(source, lat, lon, a, b)
+                path.write_text(json.dumps(merge_hourly(old, new) if old else new), encoding="utf-8")
                 time.sleep(REQUEST_PAUSE_S)
+
+
+def live_forecast(day: date) -> pl.DataFrame:
+    """Open-Meteo's latest forecast for `day`'s 96 blocks (IST), in the `_d1` columns."""
+    out = None
+    for name, (lat, lon) in LOCATIONS.items():
+        # IST midnight is 18:30 UTC the day before, so ask for both UTC days.
+        hourly = _get_hourly(LIVE_URL, lat, lon, day - timedelta(days=1), day)
+        blocks = (
+            to_blocks(hourly)
+            .filter(pl.col("ts").dt.date() == day)
+            .rename({v: f"{VARIABLES[v]}_{name}_d1" for v in VARIABLES})
+        )
+        out = blocks if out is None else out.join(blocks, on="ts", how="inner")
+        time.sleep(REQUEST_PAUSE_S)
+    if out is None or out.height != 96:
+        raise RuntimeError(f"live forecast for {day} has {0 if out is None else out.height} blocks, not 96")
+    return out
 
 
 # ------------------------------------------------------------------- clean

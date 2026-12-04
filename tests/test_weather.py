@@ -68,3 +68,47 @@ def test_build_clean_joins_sources_and_locations(tmp_path, monkeypatch):
     assert df.width == 1 + 2 * 2 * len(weather.VARIABLES)
     assert df["ts"].is_duplicated().sum() == 0
     assert df.null_count().sum_horizontal().item() == 0
+
+
+def _flat(times: list[str], value: float) -> dict:
+    return {"time": times, **{v: [value] * len(times) for v in weather.VARIABLES}}
+
+
+def test_merge_hourly_lets_new_values_win_and_keeps_time_order():
+    old = {"time": ["2026-01-01T00:00", "2026-01-01T01:00"], "temperature_2m": [1, 2]}
+    new = {"time": ["2026-01-01T01:00", "2026-01-01T02:00"], "temperature_2m": [20, 30]}
+    assert weather.merge_hourly(old, new) == {
+        "time": ["2026-01-01T00:00", "2026-01-01T01:00", "2026-01-01T02:00"], "temperature_2m": [1, 20, 30]}
+
+
+def test_download_tops_up_only_the_recent_days(tmp_path, monkeypatch):
+    monkeypatch.setattr(weather, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(weather, "LOCATIONS", {"delhi": (28.6, 77.2)})
+    monkeypatch.setattr(weather, "REQUEST_PAUSE_S", 0)
+    path = tmp_path / "hist" / "delhi" / "2026.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_flat(["2026-11-20T00:00", "2026-11-29T23:00"], 1.0)))
+    asked = []
+
+    def fake_fetch(source, lat, lon, a, b):
+        asked.append((a, b))
+        return _flat(["2026-11-29T23:00", "2026-12-04T00:00"], 2.0)
+
+    monkeypatch.setattr(weather, "fetch", fake_fetch)
+    weather.download(date(2026, 1, 1), date(2026, 12, 4), sources=["hist"], recent_days=10)
+    assert asked == [(date(2026, 11, 19), date(2026, 12, 4))]  # 10 days before the last stored day
+    saved = json.loads(path.read_text())
+    assert saved["time"] == ["2026-11-20T00:00", "2026-11-29T23:00", "2026-12-04T00:00"]
+    assert saved["temperature_2m"] == [1.0, 2.0, 2.0]
+
+
+def test_live_forecast_returns_the_days_96_blocks_as_d1_columns(monkeypatch):
+    monkeypatch.setattr(weather, "LOCATIONS", {"delhi": (28.6, 77.2), "bhuj": (23.2, 69.7)})
+    monkeypatch.setattr(weather, "REQUEST_PAUSE_S", 0)
+    day = date(2026, 12, 4)
+    times = [f"{t:%Y-%m-%dT%H:%M}" for t in (datetime(2026, 12, 3) + timedelta(hours=h) for h in range(48))]
+    monkeypatch.setattr(weather, "_get_hourly", lambda url, lat, lon, a, b: _flat(times, 25.0))
+    live = weather.live_forecast(day)
+    assert live.height == 96 and live["ts"].dt.date().unique().to_list() == [day]
+    assert {"temp_c_delhi_d1", "ghi_wm2_bhuj_d1"} <= set(live.columns)
+    assert live["temp_c_delhi_d1"].null_count() == 0
