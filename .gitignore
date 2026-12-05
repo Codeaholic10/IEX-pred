@@ -21,4 +21,13 @@ external/
 # Next.js
 web/node_modules/
 web/.next/
+web/out/
+web/next-env.d.ts
+web/public/data/
+
+# Checkout of the `live` branch (daily forecasts), used by the GitHub job
+/live/
 IEX_Price_Forecasting_Project_Plan.pdf
+
+# Local tool settings (e.g. the browser preview config)
+.claude/
