@@ -1,0 +1,10 @@
+# What the daily GitHub Actions job (.github/workflows/daily.yml) needs to
+# forecast tomorrow: ingestion, features, LightGBM and the template brief.
+# The full research setup is requirements.txt.
+requests>=2.32
+polars>=1.0
+pyarrow>=17
+numpy>=2.0
+lightgbm>=4.5
+holidays>=0.60
+python-dotenv>=1.0
