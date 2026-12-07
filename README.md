@@ -307,6 +307,52 @@ python -m src.backtest.battery --period test --allow-test
 - **Battery:** trading on LightGBM earns 98.6% of the perfect-foresight profit,
   Rs 10,408 a year per MWh of battery more than trading on yesterday's prices.
 
+## Live forecast and website
+
+Every morning at 09:00 IST, three hours before bids for tomorrow close, the
+`Daily forecast` GitHub Actions job (`.github/workflows/daily.yml`) runs
+`src/live/daily.py`:
+
+1. tops up IEX prices and Open-Meteo weather to today (raw downloads are cached
+   between runs, so a normal morning fetches a few days of data);
+2. adds tomorrow: empty market rows and Open-Meteo's latest weather forecast (the
+   24-hour-old forecast used in the backtest does not yet cover tomorrow evening
+   at 09:00);
+3. retrains LightGBM on every day before tomorrow, forecasts the 96 blocks, and
+   writes the signals, battery plan and brief;
+4. adds the forecast to `forecasts.csv` and scores earlier live forecasts whose
+   prices have since cleared;
+5. writes `latest.json`, `track.json` and `backtest.json`, and commits everything
+   to the `live` branch. `main` never gets bot commits.
+
+The job needs no secrets: the brief is the template writer. It can also be
+started by hand from the Actions tab (`Run workflow`).
+
+**Website** (`web/`, Next.js). Three pages: *Tomorrow* (the 96-block forecast
+with its P10-P90 band against yesterday's prices, the brief, hourly signals, the
+battery plan, drivers and weather), *Track record* (live forecasts against the
+prices that cleared) and *Backtest* (the frozen results). It is a static site:
+the pages fetch the JSON files from the `live` branch in the browser, so the
+numbers update every morning without redeploying.
+
+Hosting on Vercel, once: *Add New Project* → import `Codeaholic10/IEX-pred` →
+set **Root Directory** to `web` → Deploy. No environment variables are needed.
+`web/vercel.json` stops Vercel from building the data-only `live` branch.
+
+Local preview (Node 22; keep npm's cache in the project):
+
+```powershell
+python -m src.live.daily --out web/public/data     # forecast tomorrow into the site's folder
+cd web
+$env:npm_config_cache = "$PWD\..\.cache\npm"
+npm install
+$env:NEXT_PUBLIC_DATA_URL = "/data"
+npm run dev                                         # http://localhost:3000
+```
+
+TimesFM is not in the daily job: it needs a GPU to be quick, and the 3.0
+weights are for non-commercial research only.
+
 ## Tests
 
 ```powershell
@@ -323,8 +369,10 @@ src/models/      base.py, naive.py, lgbm.py, tune.py, foundation.py, timesfm_run
 src/backtest/    rolling.py, metrics.py, tracking.py, ablation.py, battery.py (done)
 src/local_cache.py  sends model weights, pip downloads and temp files to .cache/
 src/agent/       rules.py, tools.py, brief.py (done)
-src/export/      to_json.py (writes the website's JSON files)
-web/             Next.js site
+src/live/        daily.py: tomorrow's forecast, run every morning (done)
+src/export/      to_json.py: the website's JSON files (done)
+web/             Next.js site (done)
+.github/workflows/daily.yml   the daily job
 notebooks/       EDA and results
 .cache/          model weights, caches, temp files (git-ignored)
 external/        Kronos code (git-ignored)
