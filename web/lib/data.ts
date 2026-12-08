@@ -21,6 +21,8 @@ export type Hour = {
 export type Driver = { feature: string; label: string; effect_rs_mwh: number };
 export type Latest = {
   made_at: string;
+  deadline?: string; // when bids for delivery_date close (UTC)
+  on_time?: boolean;
   delivery_date: string;
   model: string;
   brief: string[];
@@ -33,12 +35,16 @@ export type Latest = {
   weather: Record<string, number | string | null>;
   drivers: Driver[];
 };
-export type TrackDay = { delivery_date: string; mae: number; mae_day_before: number; coverage: number };
+export type TrackDay = { delivery_date: string; mae: number; mae_day_before: number; coverage: number; on_time?: boolean };
 export type Track = {
   first_day: string | null;
   days: TrackDay[];
-  summary: { days: number; mae: number | null; mae_day_before: number | null; coverage: number | null };
-  last: { date: string; blocks: { time: string; p10: number; p50: number; p90: number; actual: number }[] } | null;
+  summary: { days: number; late_days?: number; mae: number | null; mae_day_before: number | null; coverage: number | null };
+  last: {
+    date: string;
+    on_time?: boolean;
+    blocks: { time: string; p10: number; p50: number; p90: number; actual: number }[];
+  } | null;
 };
 export type Backtest = {
   leaderboard: Record<string, string | number>[];

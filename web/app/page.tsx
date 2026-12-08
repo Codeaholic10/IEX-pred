@@ -8,6 +8,15 @@ import { type Latest, longDate, rs, spans, useData } from "@/lib/data";
 const istTime = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
+/** "made 7 Dec, 05:52 IST, 6 h before bids closed" or "... after bids closed (late)". */
+function timing(made: string, deadline?: string): string {
+  if (!deadline) return `made ${istTime(made)} IST`;
+  const hours = (new Date(deadline).getTime() - new Date(made).getTime()) / 3.6e6;
+  return hours >= 0
+    ? `made ${istTime(made)} IST, ${hours >= 1 ? `${Math.floor(hours)} h` : `${Math.round(hours * 60)} min`} before bids closed at ${istTime(deadline)}`
+    : `made ${istTime(made)} IST, after bids closed at ${istTime(deadline)}: late, so left out of the track record`;
+}
+
 const signed = (v: number | null | undefined, unit: string, digits = 1) =>
   v == null ? "" : ` (${v >= 0 ? "+" : ""}${v.toFixed(digits)}${unit} on last week)`;
 
@@ -29,8 +38,7 @@ export default function Tomorrow() {
         <h1>{longDate(data.delivery_date)}</h1>
         <p className="muted">
           Average {rs(data.day_mean)}/MWh, {change >= 0 ? "+" : ""}
-          {(change * 100).toFixed(0)}% on yesterday · made {istTime(data.made_at)} IST (bids close at 12:00 IST the day
-          before)
+          {(change * 100).toFixed(0)}% on yesterday · {timing(data.made_at, data.deadline)}
         </p>
       </section>
 

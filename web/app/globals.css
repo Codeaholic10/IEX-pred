@@ -376,6 +376,15 @@ tr.best td {
   font-weight: 650;
 }
 
+tr.late td {
+  color: var(--muted);
+}
+
+h2 .tag {
+  margin-left: 8px;
+  vertical-align: 2px;
+}
+
 .meter {
   display: inline-block;
   width: 80px;

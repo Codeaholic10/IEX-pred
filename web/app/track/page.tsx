@@ -10,19 +10,22 @@ export default function TrackRecord() {
   if (!data) return <Loading />;
 
   const s = data.summary;
-  const days = data.days;
+  const all = data.days;
+  const days = all.filter((d) => d.on_time !== false); // the chart and averages use on-time forecasts only
+  const late = s.late_days ?? 0;
   return (
     <>
       <section className="hero">
         <p className="eyebrow">Live track record</p>
         <h1>Forecasts against the prices that cleared</h1>
         <p className="muted">
-          Every forecast here was published before bids closed, then scored once IEX released the prices.
+          Each forecast is scored once IEX publishes the prices. Only forecasts finished before bids closed (12:00 IST
+          the day before) count; late ones are listed but left out of the averages.
           {data.first_day && ` Live since ${longDate(data.first_day)}.`}
         </p>
       </section>
 
-      {s.days === 0 ? (
+      {all.length === 0 ? (
         <section className="card pad">
           <p>
             Nothing scored yet: the first live forecast is scored once its delivery day's prices are published, on
@@ -34,7 +37,7 @@ export default function TrackRecord() {
           <div className="stats">
             <div className="stat">
               <span className="num">{s.days}</span>
-              <span className="muted">days scored</span>
+              <span className="muted">on-time days scored{late ? ` (+${late} late)` : ""}</span>
             </div>
             <div className="stat">
               <span className="num">{rs(s.mae)}</span>
@@ -52,7 +55,10 @@ export default function TrackRecord() {
 
           {data.last && (
             <section className="card">
-              <h2>{longDate(data.last.date)}: forecast vs actual (Rs/MWh)</h2>
+              <h2>
+                {longDate(data.last.date)}: forecast vs actual (Rs/MWh)
+                {data.last.on_time === false && <span className="tag wait"> late</span>}
+              </h2>
               <BandChart
                 labels={data.last.blocks.map((r) => r.time)}
                 ticks={12}
@@ -94,9 +100,12 @@ export default function TrackRecord() {
                 </tr>
               </thead>
               <tbody>
-                {[...days].reverse().map((d) => (
-                  <tr key={d.delivery_date}>
-                    <td>{longDate(d.delivery_date)}</td>
+                {[...all].reverse().map((d) => (
+                  <tr key={d.delivery_date} className={d.on_time === false ? "late" : undefined}>
+                    <td>
+                      {longDate(d.delivery_date)}
+                      {d.on_time === false && <span className="tag wait"> late</span>}
+                    </td>
                     <td>{rs(d.mae)}</td>
                     <td>{rs(d.mae_day_before)}</td>
                     <td>{pct(d.coverage)}</td>
