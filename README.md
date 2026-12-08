@@ -309,31 +309,38 @@ python -m src.backtest.battery --period test --allow-test
 
 ## Live forecast and website
 
-Every morning at 09:00 IST, three hours before bids for tomorrow close, the
-`Daily forecast` GitHub Actions job (`.github/workflows/daily.yml`) runs
-`src/live/daily.py`:
+Bids for delivery day D close at 12:00 IST on D-1, and D-1's own prices come out
+on the afternoon of D-2, so a forecast for D can be made from that afternoon until
+noon. The `Daily forecast` GitHub Actions job (`.github/workflows/daily.yml`) runs
+`src/live/daily.py` five times a day (16:17, 20:47, 02:17, 05:47 and 08:17 IST),
+because GitHub often starts scheduled runs hours late: its first two runs began
+9-10 hours after their slot. Each run:
 
-1. tops up IEX prices and Open-Meteo weather to today (raw downloads are cached
-   between runs, so a normal morning fetches a few days of data);
-2. adds tomorrow: empty market rows and Open-Meteo's latest weather forecast (the
-   24-hour-old forecast used in the backtest does not yet cover tomorrow evening
-   at 09:00);
-3. retrains LightGBM on every day before tomorrow, forecasts the 96 blocks, and
-   writes the signals, battery plan and brief;
-4. adds the forecast to `forecasts.csv` and scores earlier live forecasts whose
-   prices have since cleared;
-5. writes `latest.json`, `track.json` and `backtest.json`, and commits everything
-   to the `live` branch. `main` never gets bot commits.
+1. tops up IEX prices and Open-Meteo weather (raw downloads are cached between
+   runs, so a normal run fetches a few days of data);
+2. picks the next delivery day still open for bids with an hour to spare, as long
+   as the prices of the day before it are out; a run between about 11:00 and the
+   afternoon price release has nothing to do and stops;
+3. adds that day as empty market rows with Open-Meteo's latest weather forecast,
+   retrains LightGBM on every earlier day, forecasts the 96 blocks, and writes the
+   signals, battery plan and brief;
+4. logs the forecast in `forecasts.csv` with the time it finished. A forecast
+   finished before the deadline is *on time* and replaces any earlier one for that
+   day, so the freshest weather wins; a late one never replaces an on-time one;
+5. scores earlier forecasts whose prices have cleared, writes `latest.json`,
+   `track.json` and `backtest.json`, and commits them to the `live` branch. `main`
+   never gets bot commits.
 
-The job needs no secrets: the brief is the template writer. It can also be
-started by hand from the Actions tab (`Run workflow`).
+The track record counts on-time forecasts only; late ones are listed but kept out
+of the averages. The job needs no secrets (the brief is the template writer) and
+can also be started by hand from the Actions tab (`Run workflow`).
 
 **Website** (`web/`, Next.js). Three pages: *Tomorrow* (the 96-block forecast
 with its P10-P90 band against yesterday's prices, the brief, hourly signals, the
 battery plan, drivers and weather), *Track record* (live forecasts against the
 prices that cleared) and *Backtest* (the frozen results). It is a static site:
 the pages fetch the JSON files from the `live` branch in the browser, so the
-numbers update every morning without redeploying.
+numbers update after every run without redeploying.
 
 Hosting on Vercel, once: *Add New Project* → import `Codeaholic10/IEX-pred` →
 set **Root Directory** to `web` → Deploy. No environment variables are needed.
@@ -369,7 +376,7 @@ src/models/      base.py, naive.py, lgbm.py, tune.py, foundation.py, timesfm_run
 src/backtest/    rolling.py, metrics.py, tracking.py, ablation.py, battery.py (done)
 src/local_cache.py  sends model weights, pip downloads and temp files to .cache/
 src/agent/       rules.py, tools.py, brief.py (done)
-src/live/        daily.py: tomorrow's forecast, run every morning (done)
+src/live/        daily.py: the live forecast, run five times a day (done)
 src/export/      to_json.py: the website's JSON files (done)
 web/             Next.js site (done)
 .github/workflows/daily.yml   the daily job

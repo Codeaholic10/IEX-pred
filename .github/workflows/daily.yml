@@ -1,13 +1,27 @@
-# Forecast tomorrow's IEX Day-Ahead Market prices every morning and publish
-# the numbers to the `live` branch, which the website reads.
+# Forecast the next IEX Day-Ahead Market delivery day still open for bids and
+# publish the numbers to the `live` branch, which the website reads.
 #
-# 03:30 UTC is 09:00 IST: today's prices are out (they cleared yesterday) and
-# bids for tomorrow close at 12:00 IST, so the forecast is made in time to use.
+# Bids for day D close at 12:00 IST on D-1, and D-1's prices come out on the
+# afternoon of D-2, so a forecast for D can be made from that afternoon until
+# noon. GitHub often starts scheduled runs hours late, so the job is scheduled
+# five times a day; each run forecasts whichever day is open (src/live/daily.py)
+# and a later run before the deadline refreshes it. Minutes avoid :00, when
+# GitHub's scheduler is busiest.
+#
+#   10:47 UTC = 16:17 IST   after the afternoon price release
+#   15:17 UTC = 20:47 IST
+#   20:47 UTC = 02:17 IST
+#   00:17 UTC = 05:47 IST
+#   02:47 UTC = 08:17 IST   about the information the backtest assumed
 name: Daily forecast
 
 on:
   schedule:
-    - cron: "30 3 * * *"
+    - cron: "47 10 * * *"
+    - cron: "17 15 * * *"
+    - cron: "47 20 * * *"
+    - cron: "17 0 * * *"
+    - cron: "47 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -20,7 +34,7 @@ concurrency:
 jobs:
   forecast:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90  # a run with an empty cache downloads everything since 2022
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
@@ -50,7 +64,7 @@ jobs:
           key: raw-${{ github.run_id }}
           restore-keys: raw-
 
-      - name: Forecast tomorrow
+      - name: Forecast the next day open for bids
         run: python -m src.live.daily --out live
 
       - name: Save downloaded data
@@ -67,5 +81,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git diff --cached --quiet || git commit -m "Forecast for $day"
+          git diff --cached --quiet || git commit -m "Live update (latest forecast: $day)"
           git push
