@@ -48,7 +48,7 @@ def block_time(block: int) -> str:
     return f"{(block - 1) // 4:02d}:{(block - 1) % 4 * 15:02d}"
 
 
-def latest(d: tools.Day, brief: str, dataset: pl.DataFrame, made_at: datetime) -> dict:
+def latest(d: tools.Day, brief: str, dataset: pl.DataFrame, made_at: datetime, deadline: datetime) -> dict:
     yesterday = dataset.filter(pl.col("delivery_date") == d.day - timedelta(days=1)).select(
         pl.col("block").cast(pl.Int64), pl.col("mcp_rs_mwh").alias("yesterday"))
     blocks = d.blocks.with_columns(pl.col("block").cast(pl.Int64)).join(yesterday, on="block", how="left").sort("block")
@@ -56,6 +56,8 @@ def latest(d: tools.Day, brief: str, dataset: pl.DataFrame, made_at: datetime) -
     by_hour = {h["hour"]: h for h in forecast["hours"]}
     return {
         "made_at": made_at,
+        "deadline": deadline,
+        "on_time": made_at <= deadline,
         "delivery_date": d.day,
         "model": "lgbm",
         "brief": brief.splitlines(),
@@ -76,14 +78,16 @@ def latest(d: tools.Day, brief: str, dataset: pl.DataFrame, made_at: datetime) -
 
 
 def track(log: pl.DataFrame, scored: pl.DataFrame, dataset: pl.DataFrame) -> dict:
+    """Scored days (each flagged on time or late); the summary counts on-time days only."""
     recent = scored.tail(TRACK_DAYS)
+    fair = scored.filter(pl.col("on_time"))
     last = None
     if scored.height:
         day = scored["delivery_date"].max()
         actual = dataset.filter(pl.col("delivery_date") == day).select(
             pl.col("block").cast(pl.Int64), pl.col("mcp_rs_mwh").alias("actual"))
         rows = log.filter(pl.col("delivery_date") == day).join(actual, on="block").sort("block")
-        last = {"date": day, "blocks": [
+        last = {"date": day, "on_time": bool(rows["on_time"].all()), "blocks": [
             {"time": block_time(r["block"]), "p10": r["p10"], "p50": r["p50"], "p90": r["p90"], "actual": r["actual"]}
             for r in rows.iter_rows(named=True)
         ]}
@@ -91,10 +95,11 @@ def track(log: pl.DataFrame, scored: pl.DataFrame, dataset: pl.DataFrame) -> dic
         "first_day": log["delivery_date"].min() if log.height else None,
         "days": recent.to_dicts(),
         "summary": {
-            "days": scored.height,
-            "mae": scored["mae"].mean() if scored.height else None,
-            "mae_day_before": scored["mae_day_before"].mean() if scored.height else None,
-            "coverage": scored["coverage"].mean() if scored.height else None,
+            "days": fair.height,
+            "late_days": scored.height - fair.height,
+            "mae": fair["mae"].mean() if fair.height else None,
+            "mae_day_before": fair["mae_day_before"].mean() if fair.height else None,
+            "coverage": fair["coverage"].mean() if fair.height else None,
         },
         "last": last,
     }
@@ -110,14 +115,12 @@ def backtest(folder: Path = OUT_DIR) -> dict:
     return {"leaderboard": board.to_dicts(), "battery": battery.to_dicts(), "signals": signals.to_dicts()}
 
 
-def write_all(out: Path, d: tools.Day, brief: str, dataset: pl.DataFrame, scored: pl.DataFrame,
-              made_at: datetime) -> None:
+def write_all(out: Path, d: tools.Day | None, brief: str, dataset: pl.DataFrame, log: pl.DataFrame,
+              scored: pl.DataFrame, made_at: datetime, deadline: datetime) -> None:
+    """Write the three files; with d=None latest.json is left as it is."""
     out.mkdir(parents=True, exist_ok=True)
-    log = pl.read_csv(out / "forecasts.csv", schema_overrides={"delivery_date": pl.Date, "made_at": pl.String})
-    files = {
-        "latest.json": latest(d, brief, dataset, made_at),
-        "track.json": track(log, scored, dataset),
-        "backtest.json": backtest(),
-    }
+    files = {"track.json": track(log, scored, dataset), "backtest.json": backtest()}
+    if d is not None:
+        files["latest.json"] = latest(d, brief, dataset, made_at, deadline)
     for name, payload in files.items():
         (out / name).write_text(json.dumps(clean(payload), separators=(",", ":")), encoding="utf-8")
