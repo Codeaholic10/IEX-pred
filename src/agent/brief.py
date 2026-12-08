@@ -64,7 +64,7 @@ def template_brief(d: Day) -> str:
 
     # 1. The day at a glance.
     lo, hi = min(p50, key=p50.get), max(p50, key=p50.get)
-    change = f["day_mean_rs"] / f["yesterday_mean_rs"] - 1
+    change = round(f["day_mean_rs"] / f["yesterday_mean_rs"] - 1, 2) + 0.0  # + 0.0 turns -0.0 into 0.0
     lines.append(
         f"{d.day:%a %d %b %Y}: prices forecast to average {_rs(f['day_mean_rs'])}/MWh, {change:+.0%} on yesterday "
         f"(lowest {_rs(p50[lo])} at {lo:02d}:00, highest {_rs(p50[hi])} at {hi:02d}:00)."

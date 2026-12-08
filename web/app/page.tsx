@@ -25,7 +25,7 @@ export default function Tomorrow() {
   if (error) return <Failed error={error} />;
   if (!data) return <Loading />;
 
-  const change = data.day_mean / data.yesterday_mean - 1;
+  const change = Math.round((data.day_mean / data.yesterday_mean - 1) * 100) / 100 || 0; // no "-0%"
   const b = data.battery;
   const w = data.weather;
   const counts = { rise: 0, fall: 0, wait: 0 };
