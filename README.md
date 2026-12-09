@@ -25,7 +25,8 @@ and a quarter of all blocks cleared at the 10,000 cap.
 
 - LightGBM is 20% more accurate than "same block yesterday" overall and 33% on the
   evening peak, where the money is. Google's TimesFM, used without any training on
-  IEX data, lands in between.
+  IEX data, lands in between. A Diebold-Mariano test puts both of LightGBM's leads
+  far beyond chance (p < 0.001).
 - The agent's rise / fall signals were right 93% of the time (3.3 a day).
 - A 1 MWh battery trading on the forecast earned 98.6% of what perfect foresight
   would have, Rs 10,408 a year more than trading on yesterday's prices. The daily
@@ -382,6 +383,28 @@ python -m src.backtest.battery --period test --allow-test
 - **Battery:** trading on LightGBM earns 98.6% of the perfect-foresight profit,
   Rs 10,408 a year per MWh of battery more than trading on yesterday's prices.
 
+### Is the gap real? (`src/backtest/significance.py`)
+
+A Diebold-Mariano test checks that each lead is more than a lucky year. Each
+day's loss is the mean absolute error over its blocks, so one auction counts as one
+observation, not 96 correlated ones. The variance allows for errors clustering in
+volatile weeks (Newey-West, 5 lags), with the Harvey-Leybourne-Newbold small-sample
+correction. Results: `data/backtests/significance.csv`.
+
+```powershell
+python -m src.backtest.significance --period test --allow-test
+```
+
+| Test year | Gap in MAE | DM statistic | p-value | Gap in peak MAE | p-value |
+|---|---|---|---|---|---|
+| LightGBM vs TimesFM 3.0 | -88 | -6.2 | 2e-9 | -152 | 4e-5 |
+| LightGBM vs "tomorrow = today" | -125 | -6.9 | 3e-11 | -261 | 3e-9 |
+| TimesFM 3.0 vs "tomorrow = today" | -38 | -2.3 | 0.02 | -109 | 0.003 |
+
+LightGBM's lead over both is far beyond chance, overall and on the evening peak,
+and the same holds on `val`. TimesFM's edge over "tomorrow = today" is real but
+much thinner (p = 0.02).
+
 ## Live forecast and website
 
 Bids for delivery day D close at 12:00 IST on D-1, and D-1's own prices come out
@@ -448,7 +471,8 @@ data/              raw/ and clean/ Parquet (git-ignored); backtests/ results (CS
 src/ingest/        iex.py (prices), weather.py (Open-Meteo), news.py (GDELT)
 src/features/      calendar.py, dataset.py (the joined table), build.py (model features)
 src/models/        naive.py (baselines), lgbm.py, tune.py, foundation.py, timesfm_run.py, kronos_run.py
-src/backtest/      rolling.py, metrics.py, tracking.py (MLflow), ablation.py, battery.py
+src/backtest/      rolling.py, metrics.py, significance.py (Diebold-Mariano), tracking.py (MLflow),
+                   ablation.py, battery.py
 src/agent/         rules.py (signals), tools.py, brief.py
 src/live/          daily.py: the live forecast
 src/export/        to_json.py: the website's JSON files

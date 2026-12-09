@@ -80,6 +80,10 @@ calibrated band held exactly 80% of prices. TimesFM 3.0 beat every baseline
 without seeing a single IEX-specific feature, but it stayed 17% behind LightGBM,
 which also knows the weather, the calendar and yesterday's bids.
 
+A year of good results can still be luck, so a Diebold-Mariano test compared the
+models day by day. LightGBM's lead over both rivals is far beyond chance (p below
+one in ten thousand, even on the evening peak alone). TimesFM's lead over "tomorrow = today" holds too, but only just (p = 0.02).
+
 ## What the inputs are worth
 
 Ablations reran the validation backtest with one change each:
