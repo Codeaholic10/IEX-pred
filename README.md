@@ -1,8 +1,83 @@
 # IEX Price Forecasting + Trader Agent
 
-Forecast all 96 fifteen-minute blocks of tomorrow's IEX Day-Ahead Market (DAM) price,
-turn the forecast into buy/sell/wait signals, and measure the profit with a battery
-backtest.
+[![Daily forecast](https://github.com/Codeaholic10/IEX-pred/actions/workflows/daily.yml/badge.svg)](https://github.com/Codeaholic10/IEX-pred/actions/workflows/daily.yml)
+
+Forecasts all 96 fifteen-minute blocks of the next day's price on the Indian Energy
+Exchange (IEX) Day-Ahead Market, with an 80% uncertainty band; turns the forecast
+into rise / fall / wait signals and a battery plan; and publishes it several times
+a day, before bids close.
+
+**Live site: [iex-pred.vercel.app](https://iex-pred.vercel.app)** ·
+**Write-up: [docs/writeup.md](docs/writeup.md)**
+
+## Results at a glance
+
+The test year (Dec 2025 to Nov 2026) was locked until every choice had been made
+on the validation year, then scored once. Prices in Rs/MWh; the year averaged 4,908
+and a quarter of all blocks cleared at the 10,000 cap.
+
+| | LightGBM | TimesFM 3.0 (zero-shot) | "Tomorrow = today" |
+|---|---|---|---|
+| Average error (MAE) | **514** | 602 | 639 |
+| Evening-peak error, 18-24h | **532** | 684 | 793 |
+| Prices inside the P10-P90 band (target 80%) | **80%** | 76% | 76% |
+| Battery profit, share of perfect foresight | **98.6%** | 97.9% | 98.2% |
+
+- LightGBM is 20% more accurate than "same block yesterday" overall and 33% on the
+  evening peak, where the money is. Google's TimesFM, used without any training on
+  IEX data, lands in between.
+- The agent's rise / fall signals were right 93% of the time (3.3 a day).
+- A 1 MWh battery trading on the forecast earned 98.6% of what perfect foresight
+  would have, Rs 10,408 a year more than trading on yesterday's prices. The daily
+  price shape is so regular that even yesterday's curve gets 98%, so for a simple
+  battery a better forecast is worth little.
+
+## How it works
+
+```mermaid
+flowchart LR
+    P["IEX prices and bids<br/>(15-min, since Apr 2022)"] --> F
+    W["Open-Meteo weather forecasts<br/>(11 cities and solar/wind sites)"] --> F
+    C["Calendar, holidays,<br/>price cap"] --> F
+    F["Features for day D<br/>(market data from D-1 or earlier)"] --> M
+    M["LightGBM P10 / P50 / P90<br/>with a conformal band"] --> S["Rules: rise / fall / wait"]
+    M --> B["Battery plan:<br/>one cycle a day"]
+    S --> R["Template brief"]
+    B --> R
+    R --> J["GitHub Actions, 5 runs a day<br/>JSON on the live branch"]
+    J --> V["Next.js site on Vercel"]
+```
+
+- **Honest by construction.** Bids for day D close at noon on D-1, so every price,
+  bid and volume feature comes from D-1 or earlier, and a test scrambles day D's
+  market data to prove it. The backtest is scored with the 24-hour-old weather
+  forecast a trader would really have, not the observed weather.
+- **Rolling backtest.** Models are retrained every month on earlier days only, over
+  a validation year for every choice and a test year scored once at the end.
+- **What the inputs are worth.** Past prices carry most of the signal. Weather is
+  worth about 1% of error, yesterday's bids matter most on cap-price blocks (13%),
+  and daily news coverage of power cuts and heatwaves adds nothing.
+- **Decisions, not just numbers.** Fixed rules turn the forecast into signals and a
+  battery plan, and a four-line brief explains them from SHAP values and the weather
+  outlook. Words never change a decision, so the backtest measures the forecast.
+- **Live.** A GitHub Actions job retrains and forecasts the next day still open for
+  bids, five times a day, and commits the results to the `live` branch. The site
+  reads them in the browser, so it updates without redeploying. Forecasts finished
+  after the deadline are marked late and kept out of the track record.
+
+## Limitations
+
+- The battery strategy is deliberately simple (one 2-hour cycle a day, settled at
+  hourly averages) and ignores fees, degradation and the battery's own effect on
+  the price.
+- The brief is fixed sentences filled in from the tools. A language model could
+  write it instead, but it would add cost and nothing to the decisions.
+- The live track record starts in December 2026, so it is still short; the test
+  year is the main evidence.
+- TimesFM 3.0's weights are for non-commercial research only. The live job uses
+  LightGBM alone.
+- Data comes from IEX's public market snapshot and Open-Meteo's free API; a change
+  on either side can break the daily job until the scraper is updated.
 
 ## Setup (Windows, PowerShell)
 
@@ -161,8 +236,8 @@ python -m src.models.timesfm_run --model timesfm25 --context-days 90 --name time
 - TimesFM 3.0 beats 2.5 on every error metric, most of all on cap-price blocks
   (MAE 763 vs 1,242).
 - **Licenses:** TimesFM 2.5 weights are Apache-2.0. TimesFM 3.0 weights are for
-  non-commercial research only, so 3.0 is a comparison here; the live site can
-  only use 2.5.
+  non-commercial research only, so 3.0 is a comparison here; the live job uses
+  LightGBM alone.
 - **Kronos** (a foundation model for stock-price candles) was only spot-checked.
   On 1-7 Dec 2024 Kronos-small scored MAE 1,393, against 517 for "same block
   yesterday" and 353 for LightGBM: its sampled paths lose the midday solar dip
@@ -369,20 +444,21 @@ python -m pytest -q
 ## Layout
 
 ```
-data/            raw/ and clean/ Parquet (git-ignored)
-src/ingest/      iex.py, weather.py, news.py (done)
-src/features/    calendar.py, dataset.py, build.py (done)
-src/models/      base.py, naive.py, lgbm.py, tune.py, foundation.py, timesfm_run.py, kronos_run.py (done)
-src/backtest/    rolling.py, metrics.py, tracking.py, ablation.py, battery.py (done)
-src/local_cache.py  sends model weights, pip downloads and temp files to .cache/
-src/agent/       rules.py, tools.py, brief.py (done)
-src/live/        daily.py: the live forecast, run five times a day (done)
-src/export/      to_json.py: the website's JSON files (done)
-web/             Next.js site (done)
-.github/workflows/daily.yml   the daily job
-notebooks/       EDA and results
-.cache/          model weights, caches, temp files (git-ignored)
-external/        Kronos code (git-ignored)
+data/              raw/ and clean/ Parquet (git-ignored); backtests/ results (CSV)
+src/ingest/        iex.py (prices), weather.py (Open-Meteo), news.py (GDELT)
+src/features/      calendar.py, dataset.py (the joined table), build.py (model features)
+src/models/        naive.py (baselines), lgbm.py, tune.py, foundation.py, timesfm_run.py, kronos_run.py
+src/backtest/      rolling.py, metrics.py, tracking.py (MLflow), ablation.py, battery.py
+src/agent/         rules.py (signals), tools.py, brief.py
+src/live/          daily.py: the live forecast
+src/export/        to_json.py: the website's JSON files
+src/local_cache.py sends model weights, pip downloads and temp files to .cache/
+web/               Next.js site
+.github/workflows/ daily.yml: the forecast job
+notebooks/         01_eda.ipynb, 02_lgbm.ipynb
+docs/              writeup.md
+.cache/            model weights, caches, temp files (git-ignored)
+external/          Kronos code (git-ignored)
 ```
 
 ## Data notes
