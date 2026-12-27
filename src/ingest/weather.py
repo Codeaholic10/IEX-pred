@@ -86,6 +86,8 @@ SOURCES = {
 }
 
 LIVE_URL = "https://api.open-meteo.com/v1/forecast"
+# Serves the same latest forecast from another server, for when LIVE_URL is down.
+LIVE_BACKUP_URL = SOURCES["hist"]["url"]
 
 IST_OFFSET = timedelta(hours=5, minutes=30)
 REQUEST_PAUSE_S = 1.5
@@ -182,11 +184,24 @@ def download(start: date, end: date, sources: list[str] | None = None, recent_da
 
 
 def live_forecast(day: date) -> pl.DataFrame:
-    """Open-Meteo's latest forecast for `day`'s 96 blocks (IST), in the `_d1` columns."""
+    """Open-Meteo's latest forecast for `day`'s 96 blocks (IST), in the `_d1` columns.
+
+    If LIVE_URL still fails after its retries, this site and the remaining ones
+    are fetched from LIVE_BACKUP_URL.
+    """
     out = None
+    url = LIVE_URL
     for name, (lat, lon) in LOCATIONS.items():
         # IST midnight is 18:30 UTC the day before, so ask for both UTC days.
-        hourly = _get_hourly(LIVE_URL, lat, lon, day - timedelta(days=1), day)
+        first = day - timedelta(days=1)
+        try:
+            hourly = _get_hourly(url, lat, lon, first, day)
+        except (requests.RequestException, KeyError) as exc:
+            if url == LIVE_BACKUP_URL:
+                raise
+            print(f"  live forecast server failed ({exc}); switching to the backup")
+            url = LIVE_BACKUP_URL
+            hourly = _get_hourly(url, lat, lon, first, day)
         blocks = (
             to_blocks(hourly)
             .filter(pl.col("ts").dt.date() == day)

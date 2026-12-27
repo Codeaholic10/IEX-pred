@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta
 
 import polars as pl
 import pytest
+import requests
 
 from src.ingest import weather
 
@@ -112,3 +113,29 @@ def test_live_forecast_returns_the_days_96_blocks_as_d1_columns(monkeypatch):
     assert live.height == 96 and live["ts"].dt.date().unique().to_list() == [day]
     assert {"temp_c_delhi_d1", "ghi_wm2_bhuj_d1"} <= set(live.columns)
     assert live["temp_c_delhi_d1"].null_count() == 0
+
+
+def test_live_forecast_switches_to_the_backup_server_and_stays_there(monkeypatch):
+    monkeypatch.setattr(weather, "LOCATIONS", {"delhi": (28.6, 77.2), "bhuj": (23.2, 69.7)})
+    monkeypatch.setattr(weather, "REQUEST_PAUSE_S", 0)
+    times = [f"{t:%Y-%m-%dT%H:%M}" for t in (datetime(2026, 12, 3) + timedelta(hours=h) for h in range(48))]
+    asked = []
+
+    def fake_get(url, lat, lon, a, b):
+        asked.append(url)
+        if url == weather.LIVE_URL:
+            raise requests.HTTPError("503")
+        return _flat(times, 25.0)
+
+    monkeypatch.setattr(weather, "_get_hourly", fake_get)
+    assert weather.live_forecast(date(2026, 12, 4)).height == 96
+    assert asked == [weather.LIVE_URL, weather.LIVE_BACKUP_URL, weather.LIVE_BACKUP_URL]
+
+
+def test_live_forecast_fails_when_both_servers_do(monkeypatch):
+    def down(*args):
+        raise requests.HTTPError("503")
+
+    monkeypatch.setattr(weather, "_get_hourly", down)
+    with pytest.raises(requests.HTTPError):
+        weather.live_forecast(date(2026, 12, 4))
