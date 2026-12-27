@@ -82,4 +82,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git diff --cached --quiet || git commit -m "Live update (latest forecast: $day)"
-          git push
+          # GitHub sometimes refuses a push for a moment; don't lose the forecast to that.
+          for wait in 15 30 60 0; do
+            git push && exit 0
+            echo "push failed; waiting ${wait}s"
+            sleep "$wait"
+          done
+          exit 1
